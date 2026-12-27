@@ -1,0 +1,32 @@
+# Committed template. `deploy.sh` renders it to wrangler.toml (gitignored),
+# filling in D1_DATABASE_ID from your local .env. Edit THIS file, not wrangler.toml.
+name = "telegram-rss"
+main = "src/index.js"
+compatibility_date = "2025-06-01"
+
+[[rules]]
+type = "Text"
+globs = ["**/*.html"]
+fallthrough = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "telegram-rss"
+database_id = "__D1_DATABASE_ID__"
+
+[triggers]
+# Daily at 03:17 UTC this runs scheduled() -> cleanup(env) in src/index.js:
+# deletes posts older than FEED_DAYS and trims each
+# channel to its newest MAX_POSTS posts. Channel rows
+# are kept on purpose, so per-channel feed_token values stay stable.
+crons = ["17 3 * * *"]
+
+[vars]
+CACHE_TTL = "300"
+FEED_DAYS = "180"
+MAX_POSTS = "300000"
+
+#
+# secrets (./deploy.sh secret put <NAME>):
+#   API_KEY          required, feed key
+#

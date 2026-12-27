@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Telegram &rarr; RSS Worker</title>
+<style>
+  :root { color-scheme: light; --line: #e4e4e7; --soft: #f4f4f5; --muted: #71717a; }
+  body { font: 15px/1.6 system-ui, sans-serif; max-width: 820px; margin: 40px auto; padding: 0 20px 64px; color: #222; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  h2 { font-size: 17px; margin-top: 32px; }
+  a { color: #2563eb; }
+  code, pre { background: var(--soft); border-radius: 4px; font-size: 13px; }
+  code { padding: 2px 6px; }
+  pre { padding: 12px; overflow: auto; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { text-align: left; vertical-align: top; padding: 6px 10px; border-bottom: 1px solid var(--line); }
+  td button[data-path], td a.try-btn { float: right; margin-left: 12px; }
+  input, button { font: inherit; font-size: 13px; padding: 6px 10px; border: 1px solid #d4d4d8; border-radius: 6px; }
+  button { background: #fff; cursor: pointer; }
+  .try-btn { display: inline-block; font-size: 13px; line-height: 1.4; padding: 6px 10px; border: 1px solid #d4d4d8; border-radius: 6px; background: #fff; color: inherit; text-decoration: none; white-space: nowrap; }
+  button:disabled, fieldset:disabled { opacity: .55; cursor: not-allowed; }
+  fieldset { border: 0; margin: 0; padding: 0; }
+  .card { background: #fafafa; border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; margin: 14px 0; }
+  .row, fieldset { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; }
+  label { display: flex; flex-direction: column; font-size: 12px; color: #52525b; }
+  label.check { flex-direction: row; align-items: center; gap: 6px; padding: 7px 2px; }
+  .grow { flex: 1 1 220px; }
+  input[type="number"] { width: 70px; }
+  .muted { font-size: 12px; color: var(--muted); margin: 6px 0 0; }
+  .result { border: 1px solid var(--line); border-radius: 8px; margin: 10px 0 18px; overflow: hidden; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 6px 10px; background: var(--soft); font-size: 12px; }
+  .bar button:first-of-type { margin-left: auto; }
+  .ok { color: #166534; }
+  .err { color: #991b1b; }
+  .result pre { margin: 0; background: #fff; max-height: 360px; white-space: pre-wrap; word-break: break-word; }
+</style>
+</head>
+<body>
+<h1>Telegram &rarr; RSS</h1>
+<p>Converts a Telegram channel into an RSS or Atom feed.</p>
+
+<div class="card">
+  <div class="row">
+    <label class="grow">
+      <span>Secret API key (<code>API_KEY</code>)</span>
+      <input id="api-key" type="password" autocomplete="new-password" data-1p-ignore data-lpignore="true" spellcheck="false">
+    </label>
+    <label class="check"><input id="show-key" type="checkbox">Show</label>
+    <label class="check"><input id="remember-key" type="checkbox">Remember in this browser</label>
+  </div>
+</div>
+
+<h2>Endpoints</h2>
+<table>
+  <tr><th>GET path</th><th>Auth</th><th>Description</th></tr>
+  <tr><td><code>/</code></td><td>none</td><td>This page</td></tr>
+  <tr><td><code>/health</code></td><td>none</td><td>Liveness probe <button type="button" data-path="/health">Run</button></td></tr>
+  <tr><td><code>/feeds</code></td><td>API key</td><td>JSON list of known channels with tokens and both URL forms <button type="button" data-path="/feeds" data-auth>Run</button></td></tr>
+  <tr><td><code>/rss/&lt;channel&gt;</code><br><code>/atom/&lt;channel&gt;</code></td><td>API key</td><td>RSS 2.0 / Atom 1.0 feed <a class="try-btn" href="#feed-form">Try</a></td></tr>
+  <tr><td><code>/rss/:&lt;token&gt;</code><br><code>/atom/:&lt;token&gt;</code></td><td>channel token</td><td>Default feed of one channel <a class="try-btn" href="#feed-form">Try</a></td></tr>
+</table>
+<div id="out-endpoints" class="result" hidden></div>
+
+<h2>Authentication</h2>
+<p>
+  Send the API key as <code>Authorization: Bearer YOUR_KEY</code> or <code>?key=YOUR_KEY</code>.
+  In the query string, percent-encode a key containing <code>=</code>, <code>&amp;</code>, <code>+</code> or <code>%</code>.
+  Channel tokens come from <code>/feeds</code> and need no API key.
+</p>
+<pre>curl "__HOST__/feeds?key=YOUR_KEY"
+curl -H "Authorization: Bearer YOUR_KEY" "__HOST__/atom/&lt;channel&gt;"
+curl "__HOST__/rss/:&lt;token&gt;"</pre>
+
+<h2>Feeds</h2>
+<p>A channel can be written as <code>name</code>, <code>@name</code> or <code>t.me/name</code>.</p>
+<table>
+  <tr><th>Param</th><th>Default</th><th>Meaning</th></tr>
+  <tr><td><code>limit</code></td><td>__MAX_POSTS_PER_FEED__</td><td>Max posts in the feed (also the upper bound)</td></tr>
+  <tr><td><code>days</code></td><td>__DEFAULT_FEED_WINDOW_DAYS__</td><td>How many days back the feed reaches</td></tr>
+  <tr><td><code>pages</code></td><td>__DEFAULT_PREVIEW_PAGES__</td><td>Preview pages to scrape per refresh (max __MAX_PREVIEW_PAGES__)</td></tr>
+  <tr><td><code>refresh=1</code></td><td>off</td><td>Skip the cache and rescrape now</td></tr>
+</table>
+
+<form id="feed-form" class="card">
+  <div class="row">
+    <label class="grow">
+      <span>Channel, or <code>:token</code></span>
+      <input id="feed-target" type="text" placeholder="telegram or :a1b2c3d4" required autocomplete="off" spellcheck="false">
+    </label>
+    <button value="rss">GET RSS</button>
+    <button value="atom">GET Atom</button>
+  </div>
+  <fieldset id="feed-options">
+    <label>days<input name="days" type="number" min="1" placeholder="__DEFAULT_FEED_WINDOW_DAYS__"></label>
+    <label>limit<input name="limit" type="number" min="1" max="__MAX_POSTS_PER_FEED__" placeholder="__MAX_POSTS_PER_FEED__"></label>
+    <label>pages<input name="pages" type="number" min="1" max="__MAX_PREVIEW_PAGES__" placeholder="__DEFAULT_PREVIEW_PAGES__"></label>
+    <label class="check"><input name="refresh" value="1" type="checkbox">refresh=1</label>
+  </fieldset>
+</form>
+<div id="out-feed" class="result" hidden></div>
+
+<h2>Backfill</h2>
+<p>
+  A normal request scrapes only the newest __DEFAULT_PREVIEW_PAGES__ preview pages.
+  To load older history, set <code>refresh=1</code> and a higher <code>pages</code> (in the form above or with curl).
+  Scraping stops early at posts older than <code>days</code>.
+</p>
+<pre># add &amp;days=365 to reach further back (also needs FEED_DAYS &gt;= 365)
+curl -s -o /dev/null -w "%{http_code}" "__HOST__/rss/&lt;channel&gt;?key=YOUR_KEY&amp;refresh=1&amp;pages=__MAX_PREVIEW_PAGES__"</pre>
+<p class="muted">
+  <code>FEED_DAYS</code> (default __DEFAULT_FEED_WINDOW_DAYS__ days) is both the retention window and the default feed window.
+  The cleanup cron removes posts older than <code>FEED_DAYS</code>; raise it in <code>wrangler.template.toml</code> and redeploy to keep a longer history.
+</p>
+
+<script>
+(() => {
+  const STORAGE_KEY = "tgrss_api_key";
+  const $ = (id) => document.getElementById(id);
+  const keyInput = $("api-key");
+  const remember = $("remember-key");
+  const target = $("feed-target");
+
+  // Docs examples use the current origin, so they work on any deployment.
+  document.querySelectorAll("pre").forEach((pre) => {
+    pre.textContent = pre.textContent.replaceAll("__HOST__", location.origin);
+  });
+
+  // localStorage can throw (private mode, blocked site data).
+  const storage = (action) => {
+    try { return action(localStorage); } catch { return null; }
+  };
+
+  keyInput.value = storage((s) => s.getItem(STORAGE_KEY)) || "";
+  remember.checked = Boolean(keyInput.value);
+
+  const syncStoredKey = () => storage((s) => {
+    const key = keyInput.value.trim();
+    if (remember.checked && key) s.setItem(STORAGE_KEY, key);
+    else s.removeItem(STORAGE_KEY);
+  });
+  keyInput.addEventListener("input", syncStoredKey);
+  remember.addEventListener("change", syncStoredKey);
+  $("show-key").addEventListener("change", (e) => {
+    keyInput.type = e.target.checked ? "text" : "password";
+  });
+
+  const el = (tag, props, ...children) => {
+    const node = Object.assign(document.createElement(tag), props);
+    node.append(...children);
+    return node;
+  };
+
+  const copyButton = (label, text) => el("button", {
+    type: "button",
+    textContent: label,
+    onclick: () => navigator.clipboard?.writeText(text),
+  });
+
+  async function callApi(box, path, auth, button) {
+    const key = keyInput.value.trim();
+    const copyUrl = location.origin + path +
+      (auth && key ? (path.includes("?") ? "&" : "?") + "key=" + encodeURIComponent(key) : "");
+
+    const show = (status, info, body) => {
+      box.hidden = false;
+      box.replaceChildren(
+        el("div", { className: "bar" },
+          el("b", { className: status >= 200 && status < 300 ? "ok" : "err", textContent: status || "ERR" }),
+          el("code", { textContent: "GET " + path }),
+          info,
+          copyButton("Copy URL", copyUrl),
+          copyButton("Copy body", body),
+        ),
+        el("pre", { textContent: body }),
+      );
+    };
+
+    if (auth && !key) {
+      show(0, "", "Enter API_KEY in the form at the top first.");
+      keyInput.focus();
+      return;
+    }
+
+    button.disabled = true;
+    const started = Date.now();
+    try {
+      const res = await fetch(path, { headers: auth ? { Authorization: "Bearer " + key } : {} });
+      const type = (res.headers.get("content-type") || "").split(";")[0];
+      let body = await res.text();
+      if (type === "application/json") {
+        try { body = JSON.stringify(JSON.parse(body), null, 2); } catch {}
+      }
+      show(res.status, `${Date.now() - started} ms ${type}`, body);
+    } catch (err) {
+      show(0, `${Date.now() - started} ms`, String(err));
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  document.querySelectorAll("[data-path]").forEach((button) => {
+    button.addEventListener("click", () =>
+      callApi($("out-endpoints"), button.dataset.path, "auth" in button.dataset, button));
+  });
+
+  $("feed-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const value = target.value.trim();
+    const isToken = value.startsWith(":");
+    const name = isToken ? ":" + encodeURIComponent(value.slice(1)) : encodeURIComponent(value);
+    const params = new URLSearchParams([...new FormData(e.target)].filter(([, v]) => v));
+    const query = params.size ? "?" + params : "";
+    callApi($("out-feed"), `/${e.submitter.value}/${name}${query}`, !isToken, e.submitter);
+  });
+})();
+</script>
+</body>
+</html>

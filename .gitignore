@@ -1,0 +1,14 @@
+.env
+.dev.vars
+
+.DS_Store
+Thumbs.db
+
+wrangler.toml
+.local.txt
+_local
+*.log
+
+.wrangler/
+dist/
+node_modules/
