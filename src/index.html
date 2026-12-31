@@ -31,9 +31,12 @@
   .result { border: 1px solid var(--line); border-radius: 8px; margin: 10px 0 18px; overflow: hidden; }
   .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 6px 10px; background: var(--soft); font-size: 12px; }
   .bar button:first-of-type { margin-left: auto; }
+  .bar label.check { padding: 0; }
   .ok { color: #166534; }
   .err { color: #991b1b; }
   .result pre { margin: 0; background: #fff; max-height: 360px; white-space: pre-wrap; word-break: break-word; }
+  .feeds-list { display: flex; flex-direction: column; gap: 8px; padding: 10px; max-height: 360px; overflow: auto; }
+  .feed-name { font-weight: 600; }
 </style>
 </head>
 <body>
@@ -62,17 +65,7 @@
 </table>
 <div id="out-endpoints" class="result" hidden></div>
 
-<h2>Authentication</h2>
-<p>
-  Send the API key as <code>Authorization: Bearer YOUR_KEY</code> or <code>?key=YOUR_KEY</code>.
-  In the query string, percent-encode a key containing <code>=</code>, <code>&amp;</code>, <code>+</code> or <code>%</code>.
-  Channel tokens come from <code>/feeds</code> and need no API key.
-</p>
-<pre>curl "__HOST__/feeds?key=YOUR_KEY"
-curl -H "Authorization: Bearer YOUR_KEY" "__HOST__/atom/&lt;channel&gt;"
-curl "__HOST__/rss/:&lt;token&gt;"</pre>
-
-<h2>Feeds</h2>
+<h2 id="feed-form">Feeds</h2>
 <p>A channel can be written as <code>name</code>, <code>@name</code> or <code>t.me/name</code>.</p>
 <table>
   <tr><th>Param</th><th>Default</th><th>Meaning</th></tr>
@@ -82,7 +75,7 @@ curl "__HOST__/rss/:&lt;token&gt;"</pre>
   <tr><td><code>refresh=1</code></td><td>off</td><td>Skip the cache and rescrape now</td></tr>
 </table>
 
-<form id="feed-form" class="card">
+<form id="feed-controls" class="card">
   <div class="row">
     <label class="grow">
       <span>Channel, or <code>:token</code></span>
@@ -99,6 +92,16 @@ curl "__HOST__/rss/:&lt;token&gt;"</pre>
   </fieldset>
 </form>
 <div id="out-feed" class="result" hidden></div>
+
+<h2>Authentication</h2>
+<p>
+  Send the API key as <code>Authorization: Bearer YOUR_KEY</code> or <code>?key=YOUR_KEY</code>.
+  In the query string, percent-encode a key containing <code>=</code>, <code>&amp;</code>, <code>+</code> or <code>%</code>.
+  Channel tokens come from <code>/feeds</code> and need no API key.
+</p>
+<pre>curl "__HOST__/feeds?key=YOUR_KEY"
+curl -H "Authorization: Bearer YOUR_KEY" "__HOST__/atom/&lt;channel&gt;"
+curl "__HOST__/rss/:&lt;token&gt;"</pre>
 
 <h2>Backfill</h2>
 <p>
@@ -121,9 +124,21 @@ curl -s -o /dev/null -w "%{http_code}" "__HOST__/rss/&lt;channel&gt;?key=YOUR_KE
   const remember = $("remember-key");
   const target = $("feed-target");
 
+  // Tag helpers: div({ className: "x" }, child, ...) creates an element. The props object is
+  // optional and assigned as DOM properties; children can be nodes, strings, arrays, or
+  // null/false (skipped), so `cond && node` works inline.
+  const isProps = (x) => x && typeof x === "object" && !(x instanceof Node) && !Array.isArray(x);
+  const { a, b, button, code, div, input, label, pre, span } = new Proxy({}, {
+    get: (_, tagName) => (...args) => {
+      const node = Object.assign(document.createElement(tagName), isProps(args[0]) ? args.shift() : {});
+      node.append(...args.flat(Infinity).filter((child) => child != null && child !== false));
+      return node;
+    },
+  });
+
   // Docs examples use the current origin, so they work on any deployment.
-  document.querySelectorAll("pre").forEach((pre) => {
-    pre.textContent = pre.textContent.replaceAll("__HOST__", location.origin);
+  document.querySelectorAll("pre").forEach((block) => {
+    block.textContent = block.textContent.replaceAll("__HOST__", location.origin);
   });
 
   // localStorage can throw (private mode, blocked site data).
@@ -145,73 +160,110 @@ curl -s -o /dev/null -w "%{http_code}" "__HOST__/rss/&lt;channel&gt;?key=YOUR_KE
     keyInput.type = e.target.checked ? "text" : "password";
   });
 
-  const el = (tag, props, ...children) => {
-    const node = Object.assign(document.createElement(tag), props);
-    node.append(...children);
-    return node;
-  };
+  /* ---- views: plain data in, DOM out ---- */
 
-  const copyButton = (label, text) => el("button", {
+  const tokenUrl = (format, token) => `${location.origin}/${format}/:${token}`;
+
+  const channelName = ({ title, key }) =>
+    title && key && title !== key ? `${title} (@${key})` : title || key || "(channel)";
+
+  const feedRow = (channel) => div({ className: "feed-row" },
+    span({ className: "feed-name", textContent: channelName(channel) }),
+    channel.token && [
+      " - ",
+      a({ href: tokenUrl("rss", channel.token), textContent: "rss" }),
+      " / ",
+      a({ href: tokenUrl("atom", channel.token), textContent: "atom" }),
+    ],
+  );
+
+  const copyButton = (caption, text) => button({
     type: "button",
-    textContent: label,
+    textContent: caption,
     onclick: () => navigator.clipboard?.writeText(text),
   });
 
-  async function callApi(box, path, auth, button) {
+  // Status bar + body. For /feeds, "Show links" (on by default) swaps the raw JSON for a
+  // per-channel list "Title - rss / atom" with token links; "Copy body" then yields the
+  // stripped JSON (key/title/token).
+  function showResult(box, { path, copyUrl, status, info, body, data }) {
+    const channels = Array.isArray(data?.channels) ? data.channels : null;
+
+    const raw = pre({ textContent: body });
+    const links = channels && div({ className: "feeds-list" }, channels.map(feedRow));
+    const showLinks = channels && input({ type: "checkbox", checked: true, onchange: () => paint() });
+
+    const bar = div({ className: "bar" },
+      b({ className: status >= 200 && status < 300 ? "ok" : "err", textContent: status || "ERR" }),
+      code({ textContent: "GET " + path }),
+      info,
+      showLinks && label({ className: "check" }, showLinks, "Show links"),
+      copyButton("Copy URL", copyUrl),
+      copyButton("Copy body", body),
+    );
+
+    const paint = () => box.replaceChildren(bar, showLinks?.checked ? links : raw);
+    box.hidden = false;
+    paint();
+  }
+
+  /* ---- requests: always resolve to a plain result, never throw ---- */
+
+  async function request(path, key) {
+    const started = Date.now();
+    const elapsed = () => `${Date.now() - started} ms`;
+    try {
+      const res = await fetch(path, { headers: key ? { Authorization: "Bearer " + key } : {} });
+      const type = (res.headers.get("content-type") || "").split(";")[0];
+      let body = await res.text();
+      let data;
+      if (type === "application/json") {
+        try { data = JSON.parse(body); body = JSON.stringify(data, null, 2); } catch {}
+      }
+      return { status: res.status, info: `${elapsed()} ${type}`, body, data };
+    } catch (err) {
+      return { status: 0, info: elapsed(), body: String(err) };
+    }
+  }
+
+  async function callApi(box, path, auth, trigger) {
     const key = keyInput.value.trim();
     const copyUrl = location.origin + path +
       (auth && key ? (path.includes("?") ? "&" : "?") + "key=" + encodeURIComponent(key) : "");
-
-    const show = (status, info, body) => {
-      box.hidden = false;
-      box.replaceChildren(
-        el("div", { className: "bar" },
-          el("b", { className: status >= 200 && status < 300 ? "ok" : "err", textContent: status || "ERR" }),
-          el("code", { textContent: "GET " + path }),
-          info,
-          copyButton("Copy URL", copyUrl),
-          copyButton("Copy body", body),
-        ),
-        el("pre", { textContent: body }),
-      );
-    };
+    const view = (result) => showResult(box, { path, copyUrl, ...result });
 
     if (auth && !key) {
-      show(0, "", "Enter API_KEY in the form at the top first.");
+      view({ status: 0, info: "", body: "Enter API_KEY in the form at the top first." });
       keyInput.focus();
       return;
     }
 
-    button.disabled = true;
-    const started = Date.now();
+    trigger.disabled = true;
     try {
-      const res = await fetch(path, { headers: auth ? { Authorization: "Bearer " + key } : {} });
-      const type = (res.headers.get("content-type") || "").split(";")[0];
-      let body = await res.text();
-      if (type === "application/json") {
-        try { body = JSON.stringify(JSON.parse(body), null, 2); } catch {}
-      }
-      show(res.status, `${Date.now() - started} ms ${type}`, body);
-    } catch (err) {
-      show(0, `${Date.now() - started} ms`, String(err));
+      view(await request(path, auth && key));
     } finally {
-      button.disabled = false;
+      trigger.disabled = false;
     }
   }
 
-  document.querySelectorAll("[data-path]").forEach((button) => {
-    button.addEventListener("click", () =>
-      callApi($("out-endpoints"), button.dataset.path, "auth" in button.dataset, button));
-  });
+  /* ---- wiring ---- */
 
-  $("feed-form").addEventListener("submit", (e) => {
-    e.preventDefault();
-    const value = target.value.trim();
+  // A ":token" is opened without the API key; a channel name needs it.
+  const feedPath = (format, value, params) => {
     const isToken = value.startsWith(":");
     const name = isToken ? ":" + encodeURIComponent(value.slice(1)) : encodeURIComponent(value);
+    return { path: `/${format}/${name}${params.size ? "?" + params : ""}`, auth: !isToken };
+  };
+
+  document.querySelectorAll("[data-path]").forEach((trigger) =>
+    trigger.addEventListener("click", () =>
+      callApi($("out-endpoints"), trigger.dataset.path, "auth" in trigger.dataset, trigger)));
+
+  $("feed-controls").addEventListener("submit", (e) => {
+    e.preventDefault();
     const params = new URLSearchParams([...new FormData(e.target)].filter(([, v]) => v));
-    const query = params.size ? "?" + params : "";
-    callApi($("out-feed"), `/${e.submitter.value}/${name}${query}`, !isToken, e.submitter);
+    const { path, auth } = feedPath(e.submitter.value, target.value.trim(), params);
+    callApi($("out-feed"), path, auth, e.submitter);
   });
 })();
 </script>
